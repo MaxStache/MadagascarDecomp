@@ -1,7 +1,7 @@
 targets:
   GAME:
     filename: Game.exe
-    source_root: .
+    source_root: ./src
     hash:
       sha256: a8dcfe45da2a9145528845a863101611074896f2453a4cc16a360397f7ecda28
     data_sources: []
@@ -20,3 +20,4 @@ targets:
       - crt.csv
       - rwplcore.csv
       - stl.csv
+      - game.csv

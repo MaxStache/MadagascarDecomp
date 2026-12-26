@@ -8,6 +8,11 @@ namespace Script
     // GLOBAL: GAME 0x0061f65c
     OpContext *tfb_currentScript;
 
+    // FUNCTION: GAME 0x0043b3d0
+    OpCode::~OpCode()
+    {
+    }
+
     // FUNCTION: GAME 0x00431130
     int OpCode::Execute()
     {
@@ -31,6 +36,14 @@ namespace Script
 
         flags |= 0x80;
         return flags & 7;
+    }
+
+    // FUNCTION: GAME 0x004310c0
+    ScriptReference *TFBType_OpCode(void)
+    {
+        // GLOBAL: GAME 0x0061f6e8
+        static OpCode s((OpCode::TypeObject()));
+        return &s;
     }
 
 } // namespace Script

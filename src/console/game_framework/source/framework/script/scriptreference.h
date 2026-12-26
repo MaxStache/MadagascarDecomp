@@ -13,10 +13,10 @@ namespace Script
         virtual const char *GetName() { return NULL; }
 
         // FUNCTION: GAME 0x00416530 FOLDED
-        virtual const char *ChangeRefCount(int delta) { return NULL; }
+        virtual const int ChangeRefCount(int delta) { return NULL; }
 
-        // Script::ScriptReference::`scalar deleting destructor'
         // SYNTHETIC: GAME 0x004025c0
+                // Script::ScriptReference::`scalar deleting destructor'
         virtual ~ScriptReference() {}
 
         // FUNCTION: GAME 0x0043e6f0 FOLDED
@@ -41,6 +41,8 @@ namespace Script
 
         // FUNCTION: GAME 0x00464ef0 FOLDED
         virtual void ResetStatics() {}
+
+        int resolveOrDeclareSymbol(NamedObject *pOwner, char *pszName, ScriptReference *valueType);
     };
 }
 

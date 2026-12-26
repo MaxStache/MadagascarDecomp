@@ -1,5 +1,6 @@
 #include "precomp.h"
 #include "opcontext.h"
+#include "opbehavior.h"
 #include "scriptnametable.h"
 #include "opcode.h"
 #include "framework/tfb/reader.h"
@@ -7,6 +8,14 @@
 #include <vector>
 namespace Script
 {
+    // TODO: global symbol table; must be at namespace scope (local types
+    // have no linkage and can't be template args in VC7.1)
+    struct SymbolTableEntry
+    {
+        int objAndFlag;
+        int nameHash;
+    };
+
     // GLOBAL: GAME 0x0061f874
     SymbolScope *tfb_scopes;
     // GLOBAL: GAME 0x0061f87c
@@ -14,7 +23,7 @@ namespace Script
     // GLOBAL: GAME 0x0061f884
     char *g_tfbLoadArg;
     // GLOBAL: GAME 0x0061f890
-    RwUInt32 *tfb_opArena;
+    int *tfb_opArena;
     // OpContext::OpContext() {}
 
     // FUNCTION: GAME 0x004349e0
@@ -31,17 +40,18 @@ namespace Script
         char typeName[0x100];
         TFBRead_pstr(typeName);
 
-        // TODO: URENT: FIXME: TEMP: original allocates this in ScriptReference::resolveOrDeclareSymbol (not decompiled yet)
+        // TODO: URENT: FIXME: TEMP: original allocates this in ScriptReference::resolveOrDeclareSymbol (not decompiled
+        // yet)
         if (tfb_scopes == NULL)
             tfb_scopes = RWS_NEW SymbolScope[3];
 
         unsigned arenaDwords;
         if (strcmp(typeName, GetTypeName()) == 0 && (TFBRead_u32(&arenaDwords), arenaDwords != 0))
         {
-            tfb_opArena = (RwUInt32 *)RWS_OP_NEW(arenaDwords * 4);
+            tfb_opArena = (int *)RWS_OP_NEW(arenaDwords * 4);
             OpContext *savedCurrentScript = tfb_currentScript;
             RwUInt32 savedPC = tfb_current_instruction_index;
-            tfb_currentScript = this;
+           
 
             NameTable opcodeNames;
             opcodeNames.Read();
@@ -54,7 +64,7 @@ namespace Script
             {
                 instrCount = 0;
             }
-            RwUInt32 *arena = tfb_opArena;
+            int *arena = tfb_opArena;
             tfb_opArena = arena + instrCount + 1;
             ops = (OpCode **)arena;
 
@@ -74,37 +84,132 @@ namespace Script
                 char declType[0x100];
                 SplitTypedName(entry->name, declName, declSubType, declType);
 
-                // TODO: FIXME: Get real registry here
-                std::vector<ScriptReference *> *typeRegistry;
+                // TODO: FIXME: Get real registry here (temporary empty stand-in)
+                static std::vector<ScriptReference *> s_tmpTypeRegistry;
+                std::vector<ScriptReference *> *typeRegistry = &s_tmpTypeRegistry;
 
                 unsigned typeIdx = 0;
                 for (unsigned i = 0; i < typeRegistry->size(); ++i)
                 {
-                    if (stricmp(declType, (*typeRegistry)[i]->GetName()) == 0)
+                    if (_stricmp(declType, (*typeRegistry)[i]->GetName()) == 0)
                         break; // found
                 }
 
-                if (stricmp(declSubType, TFBType_Behavior()->GetTypeName()) == 0)
+                // Is this a XX::behavior::XX (or XX::behavior)
+                if (_stricmp(declSubType, TFBType_Behavior()->GetTypeName()) == 0)
                 {
                     TFBType_Behavior()->resolveOrDeclareSymbol(this, declName, NULL);
                     continue;
                 }
 
-                ScriptReference *type = typeRegistry[typeIdx];
+                /*ScriptReference *valueType = typeRegistry[typeIdx] == TFBType_ValueInterface() ?
+                TFBType_IntMeasurement() : typeRegistry[typeIdx];
 
-                if (stricmp(declSubType, tfb_getUserReferenceProto()->GetTypeName()) == 0)
+                if (_stricmp(declSubType, TFBType_UserReference()->GetTypeName()) == 0) // XX::user::XX
                 {
-                    getUserReferenceProto()->resolveOrDeclareSymbol(
-                        this, declName, type == getValueInterfaceType() ? getValueInterfaceProto() : type);
+                    TFBType_UserReference()->resolveOrDeclareSymbol(
+                        this, declName, valueType);
                 }
-                else
+                else // Anything else interpretet as type set? TODO: confirm
                 {
-                    tfb_getReferenceSetProto()->resolveOrDeclareSymbol(
-                        this, declName, type == tfb_getValueInterfaceType() ? tfb_getValueInterfaceProto() : type);
-                }
+                    // TODO: RE ENABLE, disabled because TFBType_ReferenceSet isnt defined yet
+                    //TFBType_ReferenceSet()->resolveOrDeclareSymbol(
+                    //    this, declName, valueType);
+                }*/
             }
 
-            // -PLACEHOLDER DECMP188-287
+            // -PLACEHOLDER DECMP 188-287
+
+            tfb_current_instruction_index = 0;
+            if (instrCount != 0)
+            {
+                int specialIdx = 0;
+
+                while (tfb_current_instruction_index < instrCount)
+                {
+                    OpCode *pOp = (OpCode *)tfb_opArena;
+                    unsigned char opcode;
+                    unsigned int flags;
+                    unsigned char size;
+                    TFBRead_u8(&opcode);
+                    TFBRead_u32(&flags);
+                    TFBRead_u8(&size);
+
+                    // TODO: Make this actually a global
+                    int tfb_nextInstrPos;
+
+                    tfb_nextInstrPos = g_tfbReadPos + size;
+                    if (opcode == 0xff)
+                    {
+                        switch (specialIdx)
+                        {
+                        case 0:
+                            pOp = new (tfb_opArena) OpPreScript("PRESCRIPT");
+                            tfb_opArena += sizeof(OpPreScript) / sizeof(int);
+                            break;
+                        case 1:
+                            pOp = new (tfb_opArena) OpStartup("STARTUP");
+                            tfb_opArena += sizeof(OpStartup) / sizeof(int);
+                            break;
+                        case 2:
+                            pOp = new (tfb_opArena) OpShutDown("SHUTDOWN");
+                            tfb_opArena += sizeof(OpShutDown) / sizeof(int);
+                            break;
+                        case 3:
+                            (*this->ops)[1].flags = tfb_current_instruction_index;
+                        default: // Its an behavior
+                            pOp = (OpCode *)this->locals[specialIdx - 3];
+                        }
+                        pOp[1].flags = tfb_current_instruction_index;
+                        specialIdx++;
+                    }
+                    else if ((flags & 0x40) == 0)
+                    {
+                        // 0x40: Is Disabled?
+                        std::vector<SymbolTableEntry> tfb_globalSymbols;
+
+                        unsigned symIdx = -1;
+                        for (unsigned i = 0; i < tfb_globalSymbols.size(); i++)
+                            if (tfb_globalSymbols[i].nameHash == opcodeNames[opcode].nameHash)
+                            {
+                                symIdx = i;
+                                break;
+                            }
+
+                        OpCode *opProto;
+                        if (symIdx < 0x3fc0d)
+                            opProto = (OpCode *)(tfb_globalSymbols[symIdx].objAndFlag & ~1);
+                        else
+                            opProto = (OpCode *)tfb_currentScript->locals[symIdx - 0x3fc0d];
+
+                        pOp = opProto->Clone();
+                    }
+                    else
+                    {
+                        pOp = NULL;
+                    }
+
+                    if (pOp != NULL)
+                    {
+                        pOp->flags = flags;
+                        // DAT_0061f880 = pOp;
+                        // if (DAT_0061f89c != (void *)0x0)
+                        //{
+                        //     RWSFree(DAT_0061f89c);
+                        // }
+                        // DAT_0061f89c = (void *)0x0;
+                        //_DAT_0061f8a0 = 0;
+                        //_DAT_0061f8a4 = 0;
+                        // DAT_0061f870 = 0;
+                        pOp->Parse();
+                    }
+
+                    this->ops[tfb_current_instruction_index] = pOp;
+                    g_tfbReadPos = tfb_nextInstrPos;
+                    tfb_current_instruction_index++;
+                    tfb_nextInstrPos = 0;
+                }
+            }
 
             // TODO: RE ENABLE
             // if (ops != NULL)

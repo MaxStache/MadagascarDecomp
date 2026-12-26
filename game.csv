@@ -1,0 +1,12 @@
+address|name|type|size
+
+# Script::TFBType_Behavior (0x004318f0)
+0x0061f748|s|global|16
+0x0061f758|S1|global|4
+
+# Script::TFBType_NewBehavior (0x00431e30)
+0x0061f788|s|global|16
+0x0061f798|S3|global|4
+
+# Script::TFBType_OpCode
+0x0061f6f0|S2|global|4

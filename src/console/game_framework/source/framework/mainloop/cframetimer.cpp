@@ -101,7 +101,7 @@ float CFrameTimer::Tick()
 
     if (m_maxStep + m_stepTime <= m_realTime)
     {
-        m_stepTime = m_stepTime + m_maxStep;
+        m_stepTime = m_maxStep + m_stepTime;
         m_steps++;
         m_waited = 0;
         return m_maxStep;

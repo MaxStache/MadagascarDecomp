@@ -3,6 +3,10 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+import threading
+import time
+from watchdog.observers import Observer
+from watchdog.events import RegexMatchingEventHandler
 
 from tools.build.util import BuildError, say
 
@@ -17,6 +21,40 @@ VENV = ROOT / ".venv"
 TOTAL = 8244
 
 WINE_BIN = Path.home() / "Applications" / "Wine Staging.app" / "Contents" / "Resources" / "wine" / "bin"
+
+
+class CMDWatchHandler(RegexMatchingEventHandler):
+    """Only records that something changed; cmd_watch does the actual check.
+
+    A single save fires several events (created + modified + modified ...), and
+    running the check inside the handler queued one full build per event.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            regexes=[r".*\.(c|cpp|h|hpp|inl|vcproj)$"],
+            # ignore anything inside any "bin" directory, at any depth
+            ignore_regexes=[r"(^|.*[/\\])bin([/\\].*)?$"],
+            ignore_directories=True,
+        )
+        self.lock = threading.Lock()
+        self.last_event = 0.0  # monotonic time of the latest change, 0 = none pending
+        self.changed: set[str] = set()
+
+    def on_any_event(self, event):
+        if event.event_type not in ("created", "modified", "deleted", "moved"):
+            return
+        with self.lock:
+            self.changed.add(os.fsdecode(event.dest_path or event.src_path))
+            self.last_event = time.monotonic()
+
+    def take_if_settled(self, quiet: float) -> set[str] | None:
+        """Return the changed paths once no event arrived for `quiet` seconds."""
+        with self.lock:
+            if not self.last_event or time.monotonic() - self.last_event < quiet:
+                return None
+            changed, self.changed, self.last_event = self.changed, set(), 0.0
+            return changed
 
 
 # ---------- environment ----------
@@ -104,6 +142,31 @@ def cmd_build(args: argparse.Namespace) -> int:
         return run_exe(output)
     return 0
 
+def cmd_watch(args: argparse.Namespace) -> int:
+    cmd_check(args)
+
+    path = "./src"  # folder to watch
+    handler = CMDWatchHandler()
+    observer = Observer()
+    observer.schedule(handler, path, recursive=True)
+    observer.start()
+    print(f"Watching {path} ... Ctrl+C to stop")
+    try:
+        while True:
+            time.sleep(0.2)
+            changed = handler.take_if_settled(quiet=0.5)
+            if not changed:
+                continue
+            for p in sorted(changed):
+                print(f"Changed: {p}")
+            # Saves made while this runs are collected and trigger exactly one more check.
+            cmd_check(args)
+            print(f"Watching {path} ... Ctrl+C to stop")
+    except KeyboardInterrupt:
+        observer.stop()
+    observer.join()
+
+    return 0
 
 def cmd_check(args: argparse.Namespace) -> int:
     reccmp = venv_tool("reccmp-reccmp")
@@ -114,23 +177,33 @@ def cmd_check(args: argparse.Namespace) -> int:
         say("No reccmp-user.yml - see the setup note at the top of reccmp-check.py.", "red")
         return 1
 
+    build_out = None
     if not args.no_build:
         say("BUILDING...", "cyan")
-        if do_build(args) is None:
+        build_out = do_build(args)
+        if build_out is None:
             say("BUILD FAILED - skipping reccmp.", "red")
             return 1
 
     env = run_env()
+    # reccmp CLI plus our extra matching passes (tools/reccmpHooks).
+    hooked = [str(venv_tool("python")), str(ROOT / "tools" / "reccmpHooks")]
     say("CHECKING...", "cyan")
     if args.address:
-        cmd = [str(reccmp), "--target", "GAME", "--verbose", args.address]
+        cmd = [*hooked, "reccmp", "--target", "GAME", "--verbose", args.address]
     else:
-        cmd = [str(reccmp), "--target", "GAME", "--total", str(TOTAL), "--nolib", "--html", str(ROOT / "report.html")]
+        cmd = [*hooked, "reccmp", "--target", "GAME", "--total", str(TOTAL), "--nolib", "--html", str(ROOT / "report.html")]
     rc = subprocess.call(cmd, cwd=BUILD_DIR, env=env)
 
     if args.vtable:
         say("CHECKING VTABLES...", "cyan")
-        rc = subprocess.call([str(venv_tool("reccmp-vtable")), "--target", "GAME"], cwd=BUILD_DIR, env=env) or rc
+        rc = subprocess.call([*hooked, "vtable", "--target", "GAME"], cwd=BUILD_DIR, env=env) or rc
+
+    if args.run:
+        if build_out:
+            run_exe(build_out)
+        else:
+            say("SKIPPING RUN BECAUSE BUILD WAS SKIPPED, RUN EXE MANUALLY", "red")
 
     return rc
 
@@ -147,6 +220,13 @@ def add_define_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--no-audio", action="store_true", help="don't define WITH_AUDIO")
 
 
+def add_check_args(p):
+    p.add_argument("address", nargs="?", help="show a verbose asm diff for this address, e.g. 0x464ef0")
+    p.add_argument("--vtable", action="store_true", help="also check vtables")
+    p.add_argument("--no-build", action="store_true", help="skip the build, just compare")
+    p.add_argument("--run", action="store_true", help="run the built executable on success")
+    add_define_args(p)
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="reccmp-check",
@@ -161,11 +241,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="(default) build, then compare against the original with reccmp",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    p_check.add_argument("address", nargs="?", help="show a verbose asm diff for this address, e.g. 0x464ef0")
-    p_check.add_argument("--vtable", action="store_true", help="also check vtables")
-    p_check.add_argument("--no-build", action="store_true", help="skip the build, just compare")
-    add_define_args(p_check)
+    add_check_args(p_check)
     p_check.set_defaults(func=cmd_check)
+
+    p_watch = sub.add_parser(
+        "watch",
+        help="Wait for modification of files, then: build, then compare against the original with reccmp",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    add_check_args(p_watch)
+    p_watch.set_defaults(func=cmd_watch)
+
 
     p_build = sub.add_parser(
         "build",
@@ -183,7 +269,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     argv = sys.argv[1:] if argv is None else list(argv)
 
-    if not argv or argv[0] not in ("check", "build", "-h", "--help", "--version"):
+    if not argv or argv[0] not in ("check", "watch", "build", "-h", "--help", "--version"):
         argv = ["build" if "--run" in argv else "check", *argv]
     args = parser.parse_args(argv)
 

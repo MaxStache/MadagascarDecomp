@@ -1733,7 +1733,7 @@ public:
 // ?$S1@?1??GetRef@CMemHandler@@SAAAV2@XZ@4IA
 
 // SYNTHETIC: GAME 0x005c8a70
-// `CMemHandler::GetRef'::`2'::memHandler
+// ?memHandler@?1??GetRef@CMemHandler@@SAAAV1@XZ@$AV1@A
 
 /**
  *
